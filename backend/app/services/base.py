@@ -15,6 +15,34 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 对外字段别名 -> 存储规范字段。筛选、展示、登记三条链路都会做映射，
+    # 例如前端按「故障编号」查询时，实际匹配存储里的「关联故障编号」。
+    FIELD_ALIASES: dict[str, str] = {}
+
+    def filterable_fields(self) -> list[str]:
+        """可用于查询筛选的字段：规范字段 + 对外别名。"""
+        return [*self.LIST_FIELDS, *self.FIELD_ALIASES]
+
+    def _canonical_field(self, field: str) -> str:
+        return self.FIELD_ALIASES.get(field, field)
+
+    def _canonical_values(self, values: dict[str, Any]) -> dict[str, Any]:
+        """登记时把别名字段归一到规范字段，规范字段优先。"""
+        canonical = dict(values)
+        for alias, field in self.FIELD_ALIASES.items():
+            if not str(canonical.get(field) or "").strip() and str(canonical.get(alias) or "").strip():
+                canonical[field] = canonical[alias]
+        return canonical
+
+    def _with_aliases(self, row: dict[str, Any] | None) -> dict[str, Any] | None:
+        """返回行时补齐别名字段，调用方拿到的是副本，不会污染仓库。"""
+        if row is None or not self.FIELD_ALIASES:
+            return row
+        enriched = dict(row)
+        for alias, field in self.FIELD_ALIASES.items():
+            if not enriched.get(alias):
+                enriched[alias] = row.get(field, "")
+        return enriched
 
     def list_entries(
         self,
@@ -27,10 +55,11 @@ class BaseModuleService:
     ) -> tuple[list[dict[str, Any]], int]:
         rows = list(store.rows(self.MODULE))
         for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
+            canonical = self._canonical_field(field)
+            if canonical in self.LIST_FIELDS:
                 rows = [
                     row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
+                    if expected.casefold() in str(row.get(canonical, "")).casefold()
                 ]
         if keyword and self.LIST_FIELDS:
             field = self.LIST_FIELDS[0]
@@ -39,16 +68,17 @@ class BaseModuleService:
             rows = [row for row in rows if row.get("status") == status]
         total = len(rows)
         start = (page - 1) * size
-        return rows[start:start + size], total
+        return [self._with_aliases(row) for row in rows[start:start + size]], total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
-        return store.find(self.MODULE, entry_id)
+        return self._with_aliases(store.find(self.MODULE, entry_id))
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         with store.edit(self.MODULE):
             return self._create_entry(values)
 
     def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        values = self._canonical_values(values)
         missing = [
             field for field in self.REQUIRED_FIELDS
             if not str(values.get(field) or "").strip()

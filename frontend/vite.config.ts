@@ -26,6 +26,17 @@ export default defineConfig({
       },
     },
   },
+  // 生产预览（vite preview）同样代理 /api，保证构建产物可直接联调
+  preview: {
+    host: '127.0.0.1',
+    port: 4173,
+    proxy: {
+      '/api': {
+        target: proxyTarget,
+        changeOrigin: true,
+      },
+    },
+  },
   build: {
     outDir: 'dist',
     sourcemap: false,

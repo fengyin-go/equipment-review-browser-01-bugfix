@@ -15,11 +15,22 @@ from app.ai_core.anomaly_detector import MonitorRecord, detect_anomalies, METRIC
 class MonitorService(BaseModuleService):
     MODULE = "monitor"
     ENTITY = "监测数据"
-    LIST_FIELDS = ["设备编号", "监测指标", "当前数值", "单位", "采集时间", "阈值上限", "趋势"]
+    LIST_FIELDS = ["设备编号", "监测指标", "当前数值", "单位", "采集时间", "阈值上限", "趋势", "关联故障编号"]
     REQUIRED_FIELDS = ["设备编号", "监测指标", "当前数值"]
-    STATUS_ORDER = ["正常", "关注", "预警", "告警", "已恢复"]
-    ACTION_RULES = {"确认正常": "正常", "标记关注": "关注", "触发预警": "预警", "升级告警": "告警", "确认恢复": "已恢复"}
+    STATUS_ORDER = ["正常", "关注", "预警", "告警", "已恢复", "已确认"]
+    ACTION_RULES = {"确认正常": "正常", "标记关注": "关注", "触发预警": "预警", "升级告警": "告警",
+                    "确认恢复": "已恢复", "确认测量": "已确认"}
     NEGATIVE_ACTIONS = ["触发预警", "升级告警"]
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        entry, message = super().run_action(entry_id, action)
+        # 测量确认后，按最新有效依据刷新关联故障的待审维修方案（另起事务）。
+        if entry is not None and action == "确认测量":
+            fault_id = str(entry.get("关联故障编号") or "").strip()
+            if fault_id:
+                from app.services.repair_plan import RepairPlanService
+                RepairPlanService().refresh_from_measurements(fault_id)
+        return entry, message
 
     def check_thresholds(self) -> list[dict[str, Any]]:
         rows = store.rows(self.MODULE)
